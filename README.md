@@ -1,8 +1,12 @@
-# Readora OCR server
+# Readora OCR server (Gemini vision)
 
-POST / -> base64 JPEG as text/plain -> plain text (tesseract, ara+eng)
+POST / -> base64 JPEG as text/plain -> plain text (Gemini vision, Arabic + English)
 GET  / -> "OCR server ready"
 
-Deploy on Render (free, Docker): New Web Service -> this repo -> Render reads the Dockerfile.
-Sketch: SERVER_URL = the service URL (no /exec, no redirect follow needed).
-Free tier sleeps after 15 min idle: the first request after that takes ~30-60s.
+Env: GEMINI_API_KEY (required), GEMINI_MODEL (default gemini-helium), OCR_PROMPT (optional).
+
+Deploy: Render web service from this repo (Docker, free plan). Set GEMINI_API_KEY in the
+service's Environment tab. Key from https://aistudio.google.com/apikey
+
+Free plan sleeps after 15 min idle: the first request after that takes ~50s.
+server.py is the older tesseract version (unused).

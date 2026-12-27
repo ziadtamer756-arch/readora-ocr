@@ -5,5 +5,7 @@ services:
     dockerfilePath: ./Dockerfile
     plan: free
     envVars:
-      - key: OCR_LANG
-        value: ara+eng
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-helium
