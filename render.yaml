@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: readora-ocr
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    envVars:
+      - key: OCR_LANG
+        value: ara+eng
