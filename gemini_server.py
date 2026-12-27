@@ -6,21 +6,26 @@ POST /   -> body: base64 JPEG (text/plain; data: URL prefix tolerated)
             reply: plain text extracted from the image
 
 Env:
-  GEMINI_API_KEY  required - Google AI Studio API key
-  GEMINI_MODEL    optional - default "gemini-helium" (free tier, fast, multimodal)
-  OCR_PROMPT      optional - override the extraction prompt
+  GEMINI_API_KEY         required - Google AI Studio API key
+  GEMINI_MODEL           optional - default "gemini-helium"
+  GEMINI_FALLBACK_MODEL  optional - used when the first model is overloaded
+                         (default "gemini-3.5-flash-lite")
+  GEMINI_THINKING        optional - minimal|low|medium|high (default minimal)
+  OCR_PROMPT             optional - override the extraction prompt
 """
 import base64
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-helium").strip()
+FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
 PROMPT = os.environ.get(
     "OCR_PROMPT",
     "Extract all visible text from this image exactly as it appears. "
@@ -74,13 +79,11 @@ def error_message(raw):
     return _squash(raw)
 
 
-def ocr(b64: str) -> str:
+def call_model(model, b64):
+    """One Gemini call. Returns (text|None, error|None, retryable)."""
     key = api_key()
-    if not key:
-        return "ERROR: GEMINI_API_KEY not set on the server"
-
     body = {
-        "model": MODEL,
+        "model": model,
         "store": False,
         "input": [
             {"type": "text", "text": PROMPT},
@@ -96,37 +99,65 @@ def ocr(b64: str) -> str:
     req = urllib.request.Request(
         API_URL,
         data=data,
-        headers={
-            "x-goog-api-key": key,
-            "Content-Type": "application/json",
-        },
+        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
         method="POST",
     )
+    t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        return "ERROR: " + error_message(e.read().decode("utf-8", "replace"))
+        msg = error_message(e.read().decode("utf-8", "replace"))
+        retryable = (
+            e.code in (429, 500, 502, 503, 504)
+            or "unavailable" in msg.lower()
+            or "overloaded" in msg.lower()
+        )
+        sys.stderr.write("[ocr] %s failed in %.1fs: %s\n" % (model, time.time() - t0, msg))
+        return None, msg, retryable
     except Exception as e:  # timeouts, DNS, TLS
-        return "ERROR: request failed: %s" % str(e)[:150]
+        sys.stderr.write("[ocr] %s error in %.1fs: %s\n" % (model, time.time() - t0, e))
+        return None, "request failed: %s" % str(e)[:150], True
 
+    elapsed = time.time() - t0
     try:
         obj = json.loads(raw)
     except Exception:
-        return "ERROR: unreadable response: " + raw[:200]
+        sys.stderr.write("[ocr] %s unreadable in %.1fs\n" % (model, elapsed))
+        return None, "unreadable response: " + raw[:200], False
 
     texts = []
     collect_texts(obj, texts)
-    if not texts:
-        if isinstance(obj, dict) and isinstance(obj.get("output_text"), str):
-            texts = [obj["output_text"]]
+    if not texts and isinstance(obj, dict) and isinstance(obj.get("output_text"), str):
+        texts = [obj["output_text"]]
     text = "\n".join(t.strip() for t in texts if t and t.strip())
     if not text:
         status = obj.get("status") if isinstance(obj, dict) else None
+        sys.stderr.write("[ocr] %s empty in %.1fs (status=%s)\n" % (model, elapsed, status))
         if status and status != "completed":
-            return "ERROR: interaction status %s" % status
-        return "ERROR: no text found"
-    return text
+            return None, "interaction status %s" % status, True
+        return None, "no text found", False
+    sys.stderr.write("[ocr] %s ok in %.1fs, %d chars\n" % (model, elapsed, len(text)))
+    return text, None, False
+
+
+def ocr(b64: str) -> str:
+    if not api_key():
+        return "ERROR: GEMINI_API_KEY not set on the server"
+
+    models = [MODEL]
+    if FALLBACK_MODEL and FALLBACK_MODEL != MODEL:
+        models.append(FALLBACK_MODEL)
+
+    last_err = None
+    for model in models:
+        text, err, retryable = call_model(model, b64)
+        if text:
+            return text
+        last_err = err
+        if not retryable:
+            break
+    return "ERROR: " + (last_err or "unknown failure")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -168,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     sys.stderr.write(
-        "Readora OCR (Gemini) on port %d, model=%s, key=%s\n"
-        % (PORT, MODEL, "set" if api_key() else "MISSING")
+        "Readora OCR (Gemini) on port %d, model=%s fallback=%s thinking=%s key=%s\n"
+        % (PORT, MODEL, FALLBACK_MODEL, THINKING, "set" if api_key() else "MISSING")
     )
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
