@@ -31,6 +31,7 @@ PROMPT = os.environ.get(
 MAX_BYTES = 12 * 1024 * 1024
 PORT = int(os.environ.get("PORT", "8080"))
 TIMEOUT = int(os.environ.get("GEMINI_TIMEOUT", "90"))
+THINKING = os.environ.get("GEMINI_THINKING", "minimal").strip()
 
 
 def api_key():
@@ -85,6 +86,11 @@ def ocr(b64: str) -> str:
             {"type": "text", "text": PROMPT},
             {"type": "image", "data": b64, "mime_type": "image/jpeg"},
         ],
+        "generation_config": {
+            "thinking_level": THINKING,
+            "temperature": 0,
+            "max_output_tokens": 2048,
+        },
     }
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
